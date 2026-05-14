@@ -1,0 +1,56 @@
+{
+  "entities": {
+    "analysis": {
+      "title": "Scriptural Analysis",
+      "description": "Results of a biblical fidelity and hermeneutic alignment scan.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "The UID of the user who owns this analysis."
+        },
+        "score": {
+          "type": "number",
+          "description": "Scripture saturation score (0-100)."
+        },
+        "draftName": {
+          "type": "string",
+          "description": "Name of the draft analyzed."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "completed", "failed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "score", "draftName", "status", "createdAt", "updatedAt"]
+    },
+    "citation": {
+      "title": "Biblical Citation",
+      "description": "A scriptural reference and its text.",
+      "type": "object",
+      "properties": {
+        "reference": { "type": "string" },
+        "text": { "type": "string" }
+      },
+      "required": ["reference", "text"]
+    }
+  },
+  "firestore": {
+    "analyses": {
+      "schema": "analysis",
+      "description": "Root collection for all analysis results."
+    },
+    "analyses/{analysisId}/citations": {
+      "schema": "citation",
+      "description": "Specific citations identified in the analysis."
+    }
+  }
+}

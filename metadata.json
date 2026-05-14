@@ -1,0 +1,8 @@
+{
+  "name": "AMMI CHECK (两刃的‘剑’)",
+  "description": "旨在检查文档真实性，并从神学、文学、历史多维视角丰富您的撰写考量，确保圣言输出纯正。",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

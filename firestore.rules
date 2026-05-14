@@ -1,0 +1,89 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Functions ---
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    
+    function incoming() {
+      return request.resource.data;
+    }
+    
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Entity Validations ---
+    function isValidAnalysis(data) {
+      return data.userId is string 
+          && data.userId == request.auth.uid
+          && data.score is number && data.score >= 0 && data.score <= 100
+          && data.draftName is string && data.draftName.size() <= 200
+          && data.status in ['pending', 'completed', 'failed']
+          && (data.createdAt == request.time || data.createdAt == existing().createdAt)
+          && data.updatedAt == request.time;
+    }
+
+    function isValidCitation(data) {
+      return data.reference is string && data.reference.size() <= 100
+          && data.text is string && data.text.size() <= 1000;
+    }
+
+    // --- Collection Routes ---
+    
+    match /analyses/{analysisId} {
+      allow get: if isOwner(existing().userId) && isValidId(analysisId);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      
+      allow create: if isSignedIn() 
+                    && isValidId(analysisId) 
+                    && isValidAnalysis(incoming())
+                    && incoming().keys().hasAll(['userId', 'score', 'draftName', 'status', 'createdAt', 'updatedAt'])
+                    && incoming().keys().size() == 6;
+      
+      allow update: if isOwner(existing().userId)
+                    && isValidAnalysis(incoming())
+                    && incoming().userId == existing().userId
+                    && incoming().createdAt == existing().createdAt
+                    && (
+                      // Action: Status Update
+                      (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                      // Action: Full Update (excluding immutable)
+                      (incoming().diff(existing()).affectedKeys().hasOnly(['score', 'draftName', 'status', 'updatedAt']))
+                    );
+      
+      allow delete: if isOwner(existing().userId);
+
+      // Subcollections
+      match /citations/{citationId} {
+        // Master Gate: Inherit from analysis
+        allow read: if isOwner(get(/databases/$(database)/documents/analyses/$(analysisId)).data.userId);
+        
+        allow create: if isOwner(get(/databases/$(database)/documents/analyses/$(analysisId)).data.userId)
+                      && isValidId(citationId)
+                      && isValidCitation(incoming())
+                      && incoming().keys().hasAll(['reference', 'text'])
+                      && incoming().keys().size() == 2;
+        
+        allow update: if isOwner(get(/databases/$(database)/documents/analyses/$(analysisId)).data.userId)
+                      && isValidCitation(incoming());
+                      
+        allow delete: if isOwner(get(/databases/$(database)/documents/analyses/$(analysisId)).data.userId);
+      }
+    }
+  }
+}
