@@ -24,6 +24,7 @@ import {
   RotateCcw,
   AlertTriangle,
   HelpCircle,
+  Search,
   X,
   Upload,
   FileUp
@@ -44,7 +45,8 @@ import {
 import { translateText, checkPlagiarism, analyzeTheology } from './services/aiService';
 import { extractTextFromFile } from './services/fileService';
 import { exportToPDF, exportToDocx, ExportData } from './services/exportService';
-import { Download, ChevronDown, FileText, FileCode, Fingerprint, BookCheck as BookCheckIcon, ScrollText, Link2 } from 'lucide-react';
+import { Download, ChevronDown, FileText, FileCode, Fingerprint, BookCheck as BookCheckIcon, ScrollText, Link2, Share2 } from 'lucide-react';
+import { SermonLogicDiagram, LogicTreeNode } from './components/SermonLogicDiagram';
 
 // --- Google Drive Service ---
 async function saveToGoogleDrive(accessToken: string, content: string, fileName: string) {
@@ -188,9 +190,6 @@ function Dashboard() {
   const [inputText, setInputText] = useState('');
   const [translatedText, setTranslatedText] = useState('');
   const [isTranslating, setIsTranslating] = useState(false);
-  const [isParsingFile, setIsParsingFile] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   
   const [customSources, setCustomSources] = useState('');
   const [showCustomSources, setShowCustomSources] = useState(false);
@@ -212,9 +211,11 @@ function Dashboard() {
         isWarning: boolean;
         warningMsg: string | null;
       }>;
+      logicTree?: LogicTreeNode;
       strengtheningCitations: Array<{ ref: string; text: string }>;
       commentary: Array<{ author: string; quote: string; perspective?: string; icon?: any }>;
       summaryStatement: string;
+      refinedText?: string;
     };
     footnotes?: {
       complianceScore: number;
@@ -230,6 +231,16 @@ function Dashboard() {
   // Auto-save state
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [collaborativeEditedText, setCollaborativeEditedText] = useState('');
+  const [currentAnalysisId, setCurrentAnalysisId] = useState<string | null>(null);
+  
+  // Preferred Language for insights
+  const [preferredLanguage, setPreferredLanguage] = useState<string>(localStorage.getItem('preferredLanguage') || 'Chinese (Simplified)');
+  const [isTranslatingInsights, setIsTranslatingInsights] = useState(false);
+  const [translatedInsights, setTranslatedInsights] = useState<{
+    citations: Array<{ ref: string; text: string }>;
+    commentary: Array<{ author: string; quote: string; perspective?: string; icon?: any }>;
+  } | null>(null);
 
   // Tab state
   const [activeTab, setActiveTab] = useState<'dashboard' | 'inbox' | 'archive' | 'rules'>('dashboard');
@@ -237,6 +248,25 @@ function Dashboard() {
   // Archive state
   const [history, setHistory] = useState<Array<{ id: string, date: string, title: string, score: number }>>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+
+  // Debouncing search query
+  useEffect(() => {
+    if (!searchQuery) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const handler = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 300);
+    return () => clearTimeout(handler);
+  }, [searchQuery]);
+
+  const filteredHistory = history.filter(item => 
+    item.title.toLowerCase().includes(debouncedSearchQuery.toLowerCase()) ||
+    item.date.includes(debouncedSearchQuery)
+  );
 
   // Fetch history from Firestore
   const fetchHistory = useCallback(async () => {
@@ -273,19 +303,58 @@ function Dashboard() {
     }
   }, [activeTab, fetchHistory]);
 
+  const handleShare = async () => {
+    const shareData = {
+      title: 'AMMI CHECK (两刃之剑)',
+      text: '发现这个强大的神学文案真实性检测与多维深度分析工具。',
+      url: 'https://ais-pre-qoznkfo4jfda6wtwnndf2a-520611312888.asia-southeast1.run.app',
+    };
+
+    try {
+      if (navigator.share) {
+        await navigator.share(shareData);
+      } else {
+        await navigator.clipboard.writeText(shareData.url);
+        alert('应用链接已复制到剪贴板，您可以直接分享给同工！');
+      }
+    } catch (err) {
+      console.error('Error sharing:', err);
+    }
+  };
+
   const saveAnalysisToFirestore = async (score: number, draftName: string) => {
     if (!user) return;
     try {
-      await addDoc(collection(db, 'analyses'), {
+      const data = {
         userId: user.uid,
         score,
         draftName,
         status: 'completed',
+        collaborativeEditedText,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
-      });
+      };
+      const docRef = await addDoc(collection(db, 'analyses'), data);
+      setCurrentAnalysisId(docRef.id);
     } catch (error) {
       console.error('Error saving analysis:', error);
+    }
+  };
+
+  const updateAnalysisInFirestore = async () => {
+    if (!user || !currentAnalysisId) return;
+    setSaveStatus('saving');
+    try {
+      const { doc, updateDoc, serverTimestamp } = await import('firebase/firestore');
+      await updateDoc(doc(db, 'analyses', currentAnalysisId), {
+        collaborativeEditedText,
+        updatedAt: serverTimestamp()
+      });
+      setSaveStatus('saved');
+      setTimeout(() => setSaveStatus('idle'), 3000);
+    } catch (error) {
+      console.error('Error updating analysis:', error);
+      setSaveStatus('error');
     }
   };
 
@@ -320,7 +389,8 @@ function Dashboard() {
         warningMsg: row.warningMsg || ""
       })),
       plagiarism: theologyResult?.plagiarism,
-      footnotes: theologyResult?.footnotes
+      footnotes: theologyResult?.footnotes,
+      collaborativeEditedText
     };
 
     if (format === 'pdf') {
@@ -329,30 +399,18 @@ function Dashboard() {
       await exportToDocx(data);
     }
     setShowExportMenu(false);
-  }, [inputText, translatedText, theologyResult]);
-
-  const handleTranslate = useCallback(async (text: string) => {
-    if (!text.trim()) return;
-    setIsTranslating(true);
-    try {
-      const result = await translateText(text);
-      setTranslatedText(result);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsTranslating(false);
-    }
-  }, []);
+  }, [inputText, translatedText, theologyResult, collaborativeEditedText]);
 
   const handleTheologyAnalyze = useCallback(async (text: string) => {
     if (!text.trim()) return;
     setIsAnalyzingTheology(true);
+    setTranslatedInsights(null); // Reset translations
     try {
       const result = await analyzeTheology(text, customSources);
       const score = result.theology.saturationScore;
       const draftName = text.substring(0, 20).trim() + "...";
       
-      setTheologyResult({
+      const processedResult = {
         ...result,
         theology: {
           ...result.theology,
@@ -361,16 +419,86 @@ function Dashboard() {
             icon: [PenTool, Library, Landmark][i % 3]
           }))
         }
-      });
+      };
+      
+      setTheologyResult(processedResult);
+
+      if (result.theology.refinedText) {
+        setCollaborativeEditedText(result.theology.refinedText);
+      }
 
       // Save to Firestore
       await saveAnalysisToFirestore(score, draftName);
+      
+      // Auto-translate if preferred language is not Chinese
+      if (preferredLanguage !== 'Chinese (Simplified)') {
+        await translateInsights(processedResult);
+      }
     } catch (e) {
       console.error(e);
     } finally {
       setIsAnalyzingTheology(false);
     }
-  }, []);
+  }, [customSources, saveAnalysisToFirestore, preferredLanguage]);
+
+  const translateInsights = useCallback(async (result: any) => {
+    if (!result || preferredLanguage === 'Chinese (Simplified)') return;
+    
+    setIsTranslatingInsights(true);
+    try {
+      const citations = result.theology.strengtheningCitations || [];
+      const commentary = result.theology.commentary || [];
+      
+      // Translate citations
+      const translatedCitations = await Promise.all(citations.map(async (c: any) => ({
+        ...c,
+        text: await translateText(c.text, preferredLanguage)
+      })));
+      
+      // Translate commentary
+      const translatedCommentary = await Promise.all(commentary.map(async (com: any) => ({
+        ...com,
+        quote: await translateText(com.quote, preferredLanguage)
+      })));
+      
+      setTranslatedInsights({
+        citations: translatedCitations,
+        commentary: translatedCommentary
+      });
+    } catch (error) {
+      console.error('Failed to translate insights:', error);
+    } finally {
+      setIsTranslatingInsights(false);
+    }
+  }, [preferredLanguage]);
+
+  // Effect to re-translate if preferred language changes
+  useEffect(() => {
+    if (theologyResult && preferredLanguage !== 'Chinese (Simplified)') {
+      translateInsights(theologyResult);
+    } else {
+      setTranslatedInsights(null);
+    }
+    localStorage.setItem('preferredLanguage', preferredLanguage);
+  }, [preferredLanguage, theologyResult, translateInsights]);
+
+  const handleTranslate = useCallback(async (text: string, analyzeAfter: boolean = false) => {
+    if (!text.trim()) return;
+    setIsTranslating(true);
+    try {
+      const result = await translateText(text);
+      setTranslatedText(result);
+      
+      // If combined flow, trigger analysis on the translated result
+      if (analyzeAfter) {
+        await handleTheologyAnalyze(result);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setIsTranslating(false);
+    }
+  }, [handleTheologyAnalyze]);
 
   const MAX_FILE_SIZE_MB = 100;
 
@@ -414,45 +542,6 @@ function Dashboard() {
     }
   };
 
-  const handleFileUpload = async (file: File | null) => {
-    if (!file) return;
-
-    if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
-      alert(`文件过大。请上传小于 ${MAX_FILE_SIZE_MB}MB 的文件。`);
-      return;
-    }
-
-    setIsParsingFile(true);
-    try {
-      const text = await extractTextFromFile(file);
-      setInputText(text);
-    } catch (error) {
-      console.error('File parse error:', error);
-      alert(error instanceof Error ? error.message : '文件解析失败');
-    } finally {
-      setIsParsingFile(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
-  };
-
-  const onDragOver = (e: DragEvent) => {
-    e.preventDefault();
-    setIsDragging(true);
-  };
-
-  const onDragLeave = () => {
-    setIsDragging(false);
-  };
-
-  const onDrop = async (e: DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    const file = e.dataTransfer.files[0];
-    if (file) {
-      handleFileUpload(file);
-    }
-  };
-
   // Debounced auto-save effect
   useEffect(() => {
     if (!autoSaveEnabled || !driveToken || (!inputText && !translatedText)) return;
@@ -484,6 +573,32 @@ function Dashboard() {
         </div>
         
         <div className="flex items-center gap-4">
+          <button 
+            onClick={handleShare}
+            className="flex items-center gap-2 px-3 py-1.5 bg-primary/10 text-primary rounded-full hover:bg-primary hover:text-white transition-all text-xs font-bold"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">一键分享</span>
+          </button>
+          
+          {/* Language Selector */}
+          <div className="flex items-center gap-2 px-3 py-1.5 bg-surface-container rounded-lg border border-outline-variant/30">
+            <Languages className="w-4 h-4 text-primary" />
+            <select 
+              value={preferredLanguage}
+              onChange={(e) => setPreferredLanguage(e.target.value)}
+              className="bg-transparent text-xs font-bold text-on-surface outline-none cursor-pointer"
+            >
+              <option value="Chinese (Simplified)">简体中文</option>
+              <option value="English">English</option>
+              <option value="Korean">한국어</option>
+              <option value="Japanese">日本語</option>
+              <option value="Spanish">Español</option>
+              <option value="French">Français</option>
+              <option value="German">Deutsch</option>
+            </select>
+          </div>
+          
           {/* Auto-save Toggle */}
           <div className="flex items-center gap-4 px-4 py-1.5 bg-surface-container rounded-lg border border-outline-variant/30">
             <div className="flex flex-col items-end">
@@ -585,20 +700,21 @@ function Dashboard() {
                   <span className="text-primary font-bold text-xs uppercase tracking-widest">分析模块</span>
                 </div>
                 <h2 className="text-4xl font-bold text-on-surface tracking-tight mb-4 flex items-center gap-3">
-                  AMMI CHECK (两刃的‘剑’)
+                  AMMI CHECK (两刃之剑)
                   <Sword className="w-8 h-8 text-primary/40 transform rotate-45" />
                 </h2>
                 <p className="text-lg text-on-surface-variant max-w-3xl leading-relaxed">
-                  <b>עַמִּי (Ammi)</b> —— 意为“我的子民”。作为上帝的子民，我们受召在研经、讲道与教导上作有智慧的人。本工具如<b>两刃的利剑</b>，旨在检查文档的真实度，从<b>神学、文学、历史</b>多维视角丰富您的撰写考量，确保每句圣言输出都忠于真理。
+                  <b>עַמִּי (Ammi)</b> —— 意为“我民”。作为上帝的子民，我们受召在研经、讲道与教导上作有智慧的人。本工具如<b>两刃的利剑</b>，旨在检查文档的真实度，从<b>神学、文学、历史</b>多维视角丰富您的撰写考量，确保每句圣言输出都忠于真理。
                 </p>
               </motion.div>
 
               <motion.div 
                 variants={itemVariants}
-                className="bg-primary/5 border border-primary/20 rounded-2xl p-6 mb-8 overflow-hidden relative"
+                className="bg-white border-2 border-primary/20 rounded-2xl p-6 mb-8 shadow-sm overflow-hidden relative"
               >
-                <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative z-10">
-                  <div className="max-w-md">
+                <div className="flex flex-col gap-6 relative z-10">
+                  <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                    <div className="max-w-md">
                       <div className="flex items-center gap-3 mb-3">
                         <div className="p-2 bg-primary/10 rounded-lg shadow-inner">
                           <BookCheckIcon className="w-6 h-6 text-primary" />
@@ -606,42 +722,96 @@ function Dashboard() {
                         <h3 className="text-2xl font-bold text-on-surface">两刃之剑：真实度与多维深度检测</h3>
                       </div>
                       <p className="text-sm text-on-surface-variant leading-relaxed">
-                        如同<b>两刃的利剑</b>，同步辨明撰写文献的<b>原创真实度</b>及其在<b>神学、文学、历史</b>维度的深度。系统将协助您发现被忽略的视角，守护真理的绝对纯正。
+                        如同<b>两刃的利剑</b>，系统深度整合沈保罗<b>《释经讲道回忆录》</b>、卡森<b>《再思解经错谬》</b>、奥斯邦<b>《基督教释经学手册》</b>、莱肯与朗文<b>《新旧约文学读经法》</b>、吴仲诚<b>《给所有人的摩西五经导论》</b>、<b>《希伯来智慧透析》</b>以及<b>《21世纪基督教释经学》</b>等宏观视野，并融合 <b>《十步释经法》</b>、<b>《基础解经法》</b>、<b>柴培尔《以基督为中心的讲道》</b>原则及经典背景研究（《21世纪新约导论》、《新旧约背景》），对文稿进行全面、多维的神学、文学、历史及释经主权审计。
                       </p>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                       <button 
+                        onClick={() => theologyFileInputRef.current?.click()}
+                        disabled={isAnalyzingTheology || isTranslating}
+                        className="px-4 py-2.5 bg-surface-container text-on-surface border border-outline-variant rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-primary/5 transition-all"
+                      >
+                        <FileUp className="w-4 h-4" />
+                        上传文档
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="w-full md:w-auto">
-                    <div 
-                      onDragOver={onTheologyDragOver}
-                      onDragLeave={onTheologyDragLeave}
-                      onDrop={onTheologyDrop}
-                      onClick={() => theologyFileInputRef.current?.click()}
-                      className={`
-                        cursor-pointer group relative flex flex-col items-center justify-center 
-                        w-full md:w-72 h-32 rounded-2xl border-2 border-dashed transition-all
-                        ${isTheologyDragging ? 'border-primary bg-primary/10 scale-105' : 'border-primary/30 bg-white hover:border-primary hover:bg-primary/5'}
-                      `}
-                    >
-                      <input 
-                        type="file" 
-                        ref={theologyFileInputRef}
-                        onChange={(e) => handleTheologyFileUpload(e.target.files?.[0] || null)}
-                        accept=".pdf,.docx,.txt"
-                        className="hidden"
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="relative group">
+                      <div className="absolute top-3 right-3 flex gap-2 z-10">
+                         {inputText && (
+                          <button 
+                            onClick={() => setInputText('')}
+                            className="p-1.5 bg-white/80 backdrop-blur-sm text-on-surface-variant hover:text-error rounded-lg shadow-sm"
+                            title="清空"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                      <textarea 
+                        value={inputText}
+                        onChange={(e) => setInputText(e.target.value)}
+                        placeholder="在此粘贴您的讲章文案、研究初稿或翻译原文..."
+                        className="w-full h-48 p-5 bg-surface-container-lowest rounded-2xl border border-outline-variant focus:ring-4 focus:ring-primary/10 focus:border-primary outline-none transition-all resize-none text-sm leading-relaxed"
                       />
-                      {isAnalyzingTheology ? (
-                        <div className="flex flex-col items-center">
-                          <Loader2 className="w-8 h-8 animate-spin text-primary mb-2" />
-                          <span className="text-xs font-bold text-primary animate-pulse">正在深度分析中...</span>
+                      
+                      <div className="mt-4 flex flex-wrap gap-3">
+                        <button 
+                          onClick={() => handleTheologyAnalyze(inputText)}
+                          disabled={isAnalyzingTheology || !inputText.trim()}
+                          className="px-6 py-2.5 bg-primary text-on-primary rounded-xl font-bold text-sm shadow-lg shadow-primary/20 hover:brightness-110 disabled:opacity-50 transition-all flex items-center gap-2"
+                        >
+                          {isAnalyzingTheology ? <Loader2 className="w-4 h-4 animate-spin" /> : <BadgeCheck className="w-4 h-4" />}
+                          直接深度检测
+                        </button>
+                        <button 
+                          onClick={() => handleTranslate(inputText, true)}
+                          disabled={isTranslating || isAnalyzingTheology || !inputText.trim()}
+                          className="px-6 py-2.5 bg-secondary text-on-secondary rounded-xl font-bold text-sm shadow-lg shadow-secondary/20 hover:brightness-110 disabled:opacity-50 transition-all flex items-center gap-2"
+                        >
+                          {isTranslating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Languages className="w-4 h-4" />}
+                          翻译并检测
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-4">
+                      <div 
+                        onDragOver={onTheologyDragOver}
+                        onDragLeave={onTheologyDragLeave}
+                        onDrop={onTheologyDrop}
+                        className={`
+                          flex-1 rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center p-6 text-center
+                          ${isTheologyDragging ? 'border-primary bg-primary/5 scale-[1.02]' : 'border-outline-variant bg-surface hover:border-primary/50'}
+                        `}
+                      >
+                        <input 
+                          type="file" 
+                          ref={theologyFileInputRef}
+                          onChange={(e) => handleTheologyFileUpload(e.target.files?.[0] || null)}
+                          accept=".pdf,.docx,.txt"
+                          className="hidden"
+                        />
+                        <div className="w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
+                          <Upload className="w-6 h-6 text-primary" />
                         </div>
-                      ) : (
-                        <>
-                          <div className="w-10 h-10 bg-primary/10 rounded-full flex items-center justify-center mb-2 group-hover:scale-110 transition-transform">
-                            <Upload className="w-5 h-5 text-primary" />
+                        <p className="text-sm font-bold text-on-surface mb-1">将任何语言的文档拖入此处</p>
+                        <p className="text-[10px] text-on-surface-variant">支持 PDF, Word, TXT (自动识别并提供翻译分析建议)</p>
+                      </div>
+                      
+                      {translatedText && (
+                        <div className="p-4 bg-tertiary/5 border border-tertiary/20 rounded-xl">
+                          <div className="flex items-center justify-between mb-2">
+                             <span className="text-[10px] font-black text-tertiary uppercase tracking-widest">翻译预览</span>
+                             <button onClick={() => setTranslatedText('')} className="text-tertiary/60 hover:text-tertiary"><X className="w-3 h-3"/></button>
                           </div>
-                          <span className="text-sm font-bold text-on-surface">点击或拖入文档</span>
-                          <span className="text-[10px] text-on-surface-variant mt-1">支持 .pdf, .docx, .txt (100MB 限制)</span>
-                        </>
+                          <p className="text-xs text-on-surface-variant line-clamp-3 italic leading-relaxed">
+                            {translatedText}
+                          </p>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -700,85 +870,7 @@ function Dashboard() {
                 </AnimatePresence>
               </motion.div>
 
-              {/* Translation Tool Section */}
-              <motion.div 
-                variants={itemVariants}
-                className="bg-white border-2 border-primary/20 rounded-2xl p-6 mb-8 shadow-sm"
-              >
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="p-2 bg-primary/10 rounded-lg">
-                    <Languages className="w-5 h-5 text-primary" />
-                  </div>
-                  <h3 className="text-xl font-bold">智能翻译工具</h3>
-                </div>
-                <div className="grid md:grid-cols-2 gap-6">
-                  <div 
-                    onDragOver={onDragOver}
-                    onDragLeave={onDragLeave}
-                    onDrop={onDrop}
-                    className={`relative group transition-all rounded-xl ${isDragging ? 'ring-2 ring-primary bg-primary/5' : ''}`}
-                  >
-                    {isParsingFile && (
-                      <div className="absolute inset-0 z-20 bg-white/60 backdrop-blur-[2px] flex flex-col items-center justify-center rounded-xl">
-                        <Loader2 className="w-8 h-8 animate-spin text-primary mb-2" />
-                        <span className="text-[10px] font-bold text-primary italic">正在智能解析文档...</span>
-                      </div>
-                    )}
-                    
-                    {inputText && !isParsingFile && (
-                      <button 
-                        onClick={() => setInputText('')}
-                        className="absolute top-2 right-2 p-1.5 bg-surface text-on-surface-variant hover:text-error hover:bg-error/5 rounded-md transition-colors z-10"
-                        title="清空输入"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                      </button>
-                    )}
 
-                    <textarea 
-                      value={inputText}
-                      onChange={(e) => setInputText(e.target.value)}
-                      placeholder={isDragging ? "松开鼠标以上传并分析文档..." : "在此输入讲章片段（英文）或拖入 PDF/Docx 文档..."}
-                      className={`w-full h-36 p-4 bg-surface rounded-xl border focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all resize-none text-sm ${
-                        isDragging ? 'border-primary bg-primary/5' : 'border-outline-variant'
-                      }`}
-                    />
-                    
-                    <input 
-                      type="file" 
-                      ref={fileInputRef}
-                      onChange={(e) => handleFileUpload(e.target.files?.[0] || null)}
-                      accept=".pdf,.docx,.txt"
-                      className="hidden"
-                    />
-
-                    <div className="absolute bottom-4 right-4 flex gap-2">
-                      <button 
-                        onClick={() => fileInputRef.current?.click()}
-                        disabled={isParsingFile || isTranslating}
-                        className="p-2 bg-white text-on-surface-variant border border-outline-variant rounded-lg hover:bg-surface-container transition-all shadow-sm disabled:opacity-50"
-                        title="上传文档 (.pdf, .docx, .txt)"
-                      >
-                        <FileUp className="w-4 h-4" />
-                      </button>
-                      <button 
-                        onClick={() => handleTranslate(inputText)}
-                        disabled={isTranslating || !inputText.trim() || isParsingFile}
-                        className="px-4 py-2 bg-primary text-on-primary rounded-lg text-xs font-bold flex items-center gap-2 hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg shadow-primary/20"
-                      >
-                        {isTranslating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                        立即翻译
-                      </button>
-                    </div>
-                  </div>
-                  <div className="h-36 p-4 bg-surface-container-low rounded-xl border border-outline-variant/30 relative flex flex-col">
-                    <div className="text-[10px] font-bold text-on-surface-variant uppercase tracking-tighter mb-2">翻译结果 (中文)</div>
-                    <div className="text-sm overflow-y-auto flex-1">
-                      {translatedText || <span className="text-on-surface-variant/50 italic">等待翻译输入...</span>}
-                    </div>
-                  </div>
-                </div>
-              </motion.div>
 
               {theologyResult && (
                 <motion.div variants={itemVariants} className="space-y-8 mb-12">
@@ -913,6 +1005,13 @@ function Dashboard() {
               {/* Bento Grid */}
               <div className="bento-grid">
                 
+                {/* D3 Sermon Logic Diagram Card */}
+                <SermonLogicDiagram 
+                  data={theologyResult?.theology.logicTree}
+                  alignmentMatrix={theologyResult?.theology.alignmentMatrix}
+                  themeTitle={inputText.slice(0, 30) ? `讲章逻辑：《${inputText.slice(0, 30).trim().replace(/\n/g, " ")}...》` : "讲章逻辑结构总览"}
+                />
+                
                 {/* Scripture Saturation Card */}
                 <motion.div 
                   variants={itemVariants}
@@ -1018,13 +1117,18 @@ function Dashboard() {
                     <p className="text-sm text-on-surface-variant mt-1">探一探：基于您的论点，智能推荐补强神学逻辑的扩充经文。</p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {(theologyResult?.theology.strengtheningCitations || [
+                    {(translatedInsights?.citations || theologyResult?.theology.strengtheningCitations || [
                       { ref: "Romans 5:3-5", text: "Suffering produces endurance, and endurance produces character..." },
                       { ref: "2 Cor 12:9-10", text: "My grace is sufficient for you, for my power is made perfect in weakness." },
                       { ref: "James 1:2-4", text: "Count it all joy, my brothers, when you meet trials of various kinds..." },
                       { ref: "Hebrews 12:7-11", text: "It is for discipline that you have to endure. God is treating you as sons." }
                     ]).map((item, i) => (
-                      <div key={i} className="p-4 border border-outline-variant rounded-lg hover:bg-surface-container-low transition-all group cursor-default">
+                      <div key={i} className="p-4 border border-outline-variant rounded-lg hover:bg-surface-container-low transition-all group cursor-default relative">
+                        {isTranslatingInsights && (
+                          <div className="absolute inset-0 bg-white/50 backdrop-blur-[1px] flex items-center justify-center rounded-lg z-10">
+                            <Loader2 className="w-4 h-4 animate-spin text-primary/40" />
+                          </div>
+                        )}
                         <div className="flex justify-between items-start mb-2">
                           <span className="font-mono text-xs font-medium text-primary">{item.ref}</span>
                           <BookOpen className="w-4 h-4 text-outline-variant group-hover:text-primary transition-colors" />
@@ -1034,8 +1138,6 @@ function Dashboard() {
                     ))}
                   </div>
                 </motion.div>
-
-                {/* Theological Commentary */}
                 <motion.div 
                   variants={itemVariants}
                   className="col-span-12 md:col-span-5 bg-white border border-outline-variant rounded-xl p-6 flex flex-col"
@@ -1044,10 +1146,15 @@ function Dashboard() {
                     <h3 className="text-2xl font-semibold">神学评论</h3>
                     <p className="text-sm text-on-surface-variant mt-1">探一探：汇集历代名牧洞见，助您在圣徒相通中深化教理。</p>
                   </div>
-                  <div className="space-y-6 flex-1">
-                    {(theologyResult?.theology.commentary || [
+                  <div className="space-y-6 flex-1 relative">
+                    {isTranslatingInsights && (
+                      <div className="absolute inset-0 bg-white/50 backdrop-blur-[1px] flex items-center justify-center z-10">
+                        <Loader2 className="w-6 h-6 animate-spin text-primary/40" />
+                      </div>
+                    )}
+                    {(translatedInsights?.commentary || theologyResult?.theology.commentary || [
                       { icon: PenTool, author: "Charles Spurgeon, \"Faith's Checkbook\"", quote: "The secret of the Lord’s way with His own is that He takes them through fire and water, but He brings them out into a wealthy place." },
-                      { icon: Library, author: "Henri Nouwen", quote: "Suffering is not a problem to be solved, but a mystery to be lived." },
+                      { icon: Library, author: "Henri Wheatley", quote: "Suffering is not a problem to be solved, but a mystery to be lived." },
                       { icon: Landmark, author: "C.S. Lewis, \"The Problem of Pain\"", quote: "God whispers to us in our pleasures... but shouts in our pains: it is His megaphone to rouse a deaf world." }
                     ]).map((item: any, i: number) => (
                       <div key={i} className="flex gap-4">
@@ -1071,6 +1178,81 @@ function Dashboard() {
                   <button className="mt-8 w-full py-3 bg-primary text-on-primary rounded-lg text-xs font-bold uppercase tracking-widest hover:brightness-110 active:scale-[0.98] transition-all">
                     查看所有来源
                   </button>
+                </motion.div>
+ 
+                {/* Collaborative Finished Product Section */}
+                <motion.div 
+                  variants={itemVariants}
+                  className="col-span-12 bg-surface border-2 border-primary/40 rounded-2xl p-8 shadow-xl relative overflow-hidden"
+                >
+                  <div className="absolute top-0 right-0 w-64 h-64 bg-primary/5 rounded-full blur-3xl -mr-32 -mt-32" />
+                  
+                  <div className="relative z-10">
+                    <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
+                      <div>
+                        <h3 className="text-3xl font-black text-primary mb-2 flex items-center gap-3">
+                          <CheckCircle2 className="w-8 h-8" />
+                          协作编辑成品 (Collaborative Final Copy)
+                        </h3>
+                        <p className="text-on-surface-variant max-w-2xl">
+                          基于检测结果生成的“成品文案”，您可以自由进行编辑、润色，或直接在文末添加您的<b>“评测批注”</b>。该版本将作为最终协作成果存档与导出。
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-4">
+                        <button 
+                          onClick={() => setCollaborativeEditedText(inputText)}
+                          className="px-4 py-2 border border-outline-variant rounded-xl text-xs font-bold hover:bg-surface-container transition-all flex items-center gap-2"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          重置为原稿
+                        </button>
+                      </div>
+                    </div>
+ 
+                    <div className="relative group">
+                      <textarea 
+                        value={collaborativeEditedText}
+                        onChange={(e) => setCollaborativeEditedText(e.target.value)}
+                        placeholder="正在生成协作成稿...在此可自由修改正文或添加专家评述..."
+                        className="w-full h-96 p-6 bg-white rounded-2xl border-2 border-primary/20 focus:ring-4 focus:ring-primary/10 focus:border-primary outline-none transition-all resize-y text-base leading-relaxed font-serif shadow-inner"
+                      />
+                      <div className="absolute bottom-4 right-4 pointer-events-none opacity-20 group-hover:opacity-40 transition-opacity">
+                        <PenTool className="w-12 h-12 text-primary" />
+                      </div>
+                    </div>
+                    
+                    <div className="mt-6 flex flex-wrap gap-4 items-center justify-between">
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center gap-2 text-[11px] font-bold text-primary/60 uppercase italic">
+                          <Sparkles className="w-4 h-4" />
+                          提示：AI 已根据多维建议对文本进行了平衡预校准。
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px] text-tertiary font-medium">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          主权确认：最终真理的辨明与释经主权始终在您手中。
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                         <button 
+                          onClick={updateAnalysisInFirestore}
+                          disabled={!currentAnalysisId || saveStatus === 'saving'}
+                          className={`px-6 py-2.5 rounded-xl font-bold text-sm transition-all flex items-center gap-2 ${
+                            saveStatus === 'saved' ? 'bg-tertiary text-white' : 'bg-primary text-white hover:brightness-110'
+                          } disabled:opacity-50`}
+                        >
+                          {saveStatus === 'saving' ? <Loader2 className="w-4 h-4 animate-spin" /> : <HardDrive className="w-4 h-4" />}
+                          {saveStatus === 'saved' ? '已存档' : '保存变动至归档'}
+                        </button>
+                         <button 
+                          onClick={handleShare}
+                          className="px-6 py-2.5 bg-primary/10 text-primary rounded-xl font-bold text-sm hover:bg-primary hover:text-white transition-all flex items-center gap-2"
+                        >
+                          <Share2 className="w-4 h-4" />
+                          立即分享成品
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </motion.div>
 
                 {/* Deep Hermeneutic Scan Complete */}
@@ -1187,15 +1369,40 @@ function Dashboard() {
               exit={{ opacity: 0, x: -20 }}
               className="space-y-6"
             >
-              <div className="flex justify-between items-center mb-6">
-                <h2 className="text-3xl font-bold">归档纪录</h2>
-                <button 
-                  onClick={fetchHistory}
-                  disabled={isLoadingHistory}
-                  className="p-2 text-primary hover:bg-primary/10 rounded-lg transition-all"
-                >
-                  <RotateCcw className={`w-5 h-5 ${isLoadingHistory ? 'animate-spin' : ''}`} />
-                </button>
+              <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
+                <div>
+                  <h2 className="text-3xl font-bold">归档纪录</h2>
+                  <p className="text-sm text-on-surface-variant mt-1">搜索您的过往分析，按名称或日期筛选。</p>
+                </div>
+                
+                <div className="flex items-center gap-3 w-full md:w-auto">
+                  <div className="relative flex-1 md:w-64">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-on-surface-variant/40" />
+                    <input 
+                      type="text"
+                      placeholder="搜索草稿名称或日期..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="w-full pl-10 pr-4 py-2 bg-white border border-outline-variant rounded-xl text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
+                    />
+                    {searchQuery && (
+                      <button 
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant/40 hover:text-on-surface-variant"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <button 
+                    onClick={fetchHistory}
+                    disabled={isLoadingHistory}
+                    className="p-2.5 text-primary bg-primary/5 hover:bg-primary/10 rounded-xl transition-all flex-shrink-0"
+                    title="刷新列表"
+                  >
+                    <RotateCcw className={`w-5 h-5 ${isLoadingHistory ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
               </div>
 
               {isLoadingHistory ? (
@@ -1203,9 +1410,9 @@ function Dashboard() {
                   <Loader2 className="w-10 h-10 animate-spin text-primary mb-4" />
                   <p className="text-on-surface-variant font-medium">正在获取您的研究之旅...</p>
                 </div>
-              ) : history.length > 0 ? (
+              ) : filteredHistory.length > 0 ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {history.map((item) => (
+                  {filteredHistory.map((item) => (
                     <div key={item.id} className="bg-white border border-outline-variant rounded-2xl p-6 hover:shadow-xl transition-all group flex flex-col justify-between">
                       <div>
                         <div className="flex justify-between items-start mb-4">
@@ -1228,6 +1435,20 @@ function Dashboard() {
                       </div>
                     </div>
                   ))}
+                </div>
+              ) : history.length > 0 ? (
+                <div className="flex flex-col items-center justify-center py-20 text-center bg-white border border-outline-variant rounded-2xl shadow-sm">
+                  <div className="w-16 h-16 bg-surface-container rounded-full flex items-center justify-center mb-4">
+                    <Search className="w-8 h-8 text-on-surface-variant/30" />
+                  </div>
+                  <h3 className="text-xl font-bold mb-2">未找到匹配搜索结果</h3>
+                  <p className="text-on-surface-variant max-w-sm mb-6">我们找不到与“{debouncedSearchQuery}”相关的归档纪录，请尝试换个关键词。</p>
+                  <button 
+                    onClick={() => setSearchQuery('')}
+                    className="px-6 py-2 bg-primary/10 text-primary rounded-xl font-bold hover:bg-primary hover:text-white transition-all"
+                  >
+                    重置搜索
+                  </button>
                 </div>
               ) : (
                 <div className="flex flex-col items-center justify-center py-20 text-center">
@@ -1256,10 +1477,10 @@ function Dashboard() {
               className="max-w-4xl mx-auto space-y-10"
             >
               <div className="text-center space-y-4">
-                <h2 className="text-4xl font-black text-on-surface tracking-tighter italic">AMMI CHECK (两刃的‘剑’) 愿景与指南</h2>
+                <h2 className="text-4xl font-black text-on-surface tracking-tighter italic">AMMI CHECK (两刃之剑) 愿景与指南</h2>
                 <div className="flex flex-col items-center gap-2">
                   <span className="text-5xl font-serif text-primary">עַמִּי</span>
-                  <span className="text-sm font-bold text-secondary uppercase tracking-widest">"My People" (我的子民)</span>
+                  <span className="text-sm font-bold text-secondary uppercase tracking-widest">"My People" (我民)</span>
                 </div>
                 <div className="w-24 h-1 bg-primary mx-auto rounded-full" />
                 <p className="text-on-surface-variant max-w-2xl mx-auto leading-loose">
@@ -1272,14 +1493,14 @@ function Dashboard() {
               <div className="grid gap-8">
                 {[
                   { 
-                    title: "以经解经原则 (Analogia Scripturae)", 
-                    desc: "本平台优先使用圣经本身作为解释标准。用户应确保引用的经文在整体福音上下文中具有连贯性。",
-                    icon: BookOpen
+                    title: "核心审计框架 (Audit Frameworks)", 
+                    desc: "基于《十步释经法》(观察/解释/应用)、《基础解经法》(唯求文法与历史客观)、柴培尔《以基督为中心的讲道》(拒绝道德说教/重申FCS评估)，并纳入沈保罗《释经讲道回忆录》与卡森《再思解经错谬》的实用警示，防范解经偏差与讲道错谬。",
+                    icon: Library
                   },
                   { 
-                    title: "防止凭空解经 (Eisegesis)", 
-                    desc: "严禁将个人观点强加于圣经。系统会检测解释过程是否偏离了原文的语法或历史背景。",
-                    icon: AlertTriangle
+                    title: "多维释经与导论校验", 
+                    desc: "深度参考格兰·奥斯邦《基督教释经学手册》(螺旋式上升释经)、莱肯与朗文《新旧约文学读经法》(文体分析)、吴仲诚《给所有人的摩西五经导论》、校园《新旧约背景》、《希伯来智慧透析》、《21世纪基督教新约导论》及《21世纪基督教释经学》(现代情境化应用路线)，确保不脱离当时的历史及文学语境。",
+                    icon: Landmark
                   },
                   { 
                     title: "学术诚信与引用规范", 
@@ -1375,10 +1596,10 @@ function Dashboard() {
                 <div className="space-y-8">
                   <section>
                     <h3 className="text-lg font-bold text-primary mb-3 flex items-center gap-2">
-                      <Languages className="w-4 h-4" /> 1. 智能翻译与神学分析
+                      <Languages className="w-4 h-4" /> 1. 深度检测与智能翻译
                     </h3>
                     <p className="text-sm text-on-surface-variant leading-relaxed">
-                      在“智能翻译工具”输入框中粘贴您的英文草稿，或点击输入框右下角的<b>“上传图标”</b>，支持 PDF、Word (.docx) 及文本文件 (.txt)。点击<b>“立即翻译”</b>，系统不仅会提供精准译文，还会同步启动深度释经分析，评估文本的圣经一致性。
+                      在检测面板的输入框中粘贴您的文档草稿（支持任何语言），或点击<b>“上传文档”</b>，支持 PDF、Word (.docx) 及文本文件 (.txt)。点击<b>“翻译并检测”</b>，系统会自动完成语言转换并同步启动深度释经分析。
                     </p>
                   </section>
 

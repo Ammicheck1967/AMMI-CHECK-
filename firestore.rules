@@ -34,6 +34,7 @@ service cloud.firestore {
           && data.score is number && data.score >= 0 && data.score <= 100
           && data.draftName is string && data.draftName.size() <= 200
           && data.status in ['pending', 'completed', 'failed']
+          && (data.collaborativeEditedText == null || (data.collaborativeEditedText is string && data.collaborativeEditedText.size() <= 100000))
           && (data.createdAt == request.time || data.createdAt == existing().createdAt)
           && data.updatedAt == request.time;
     }
@@ -53,7 +54,7 @@ service cloud.firestore {
                     && isValidId(analysisId) 
                     && isValidAnalysis(incoming())
                     && incoming().keys().hasAll(['userId', 'score', 'draftName', 'status', 'createdAt', 'updatedAt'])
-                    && incoming().keys().size() == 6;
+                    && incoming().keys().size() <= 8;
       
       allow update: if isOwner(existing().userId)
                     && isValidAnalysis(incoming())
@@ -62,8 +63,10 @@ service cloud.firestore {
                     && (
                       // Action: Status Update
                       (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                      // Action: Evaluation/Collaboration Edit
+                      (incoming().diff(existing()).affectedKeys().hasOnly(['collaborativeEditedText', 'updatedAt'])) ||
                       // Action: Full Update (excluding immutable)
-                      (incoming().diff(existing()).affectedKeys().hasOnly(['score', 'draftName', 'status', 'updatedAt']))
+                      (incoming().diff(existing()).affectedKeys().hasOnly(['score', 'draftName', 'status', 'collaborativeEditedText', 'updatedAt']))
                     );
       
       allow delete: if isOwner(existing().userId);
